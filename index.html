@@ -383,7 +383,14 @@
       var opts = { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body };
       if (controller) opts.signal = controller.signal;
       return fetch(API_URL, opts)
-        .then(function (r) { return r.json(); })
+        .then(function (r) {
+          // v48: an answer that is not 200 never reached the code that could refuse it. Keep the status.
+          if (r.status === 413) return { ok: false, error: 'Retake the photo', httpStatus: 413 };
+          return r.json().then(function (answer) {
+            if (r.status && r.status !== 200 && answer && typeof answer === 'object') answer.httpStatus = r.status;
+            return answer;
+          });
+        })
         .finally(function () { clearTimeout(timer); });
     }
     return isRead ? attempt().catch(function () { return attempt(); }) : attempt();
@@ -1002,7 +1009,8 @@
       var canPlate = !!(me && (me.isKitchen || me.isManager || /manager/.test(String(me.role || ''))));
       var plateBlock = '';
       if (plates && plates.total > 1) {
-        var sentText = '🍽 Plate out — sent ' + plates.sent + '/' + plates.total + (plates.times && plates.times.length ? ' · ' + plates.times.slice(-3).join(', ') : '');
+        var onTheWay = outbox.pending(row.orderId).filter(function (e) { return e.kind === 'plate'; }).length;
+        var sentText = '🍽 Plate out — sent ' + plates.sent + '/' + plates.total + (onTheWay ? ' · +' + onTheWay + ' sending' : '') + (plates.times && plates.times.length ? ' · ' + plates.times.slice(-3).join(', ') : '');
         plateBlock = canPlate
           ? '<button class="actionBtn" id="plate-' + row.orderId + '" onclick="doPlateOut(\'' + row.orderId + '\')" ' +
             'style="background:var(--panel);color:var(--ink);box-shadow:var(--raise-sm);margin-bottom:8px">' + esc(sentText) + '</button>' +
@@ -2365,7 +2373,7 @@
       if (f.billAt && !row.billAt) { row.billAt = f.billAt; row.kitchenStartAt = ''; }
     });
     // v48: a press still on its way keeps its row where the press put it.
-    outbox.all().forEach(function (e) {
+    outbox.mine().forEach(function (e) {
       if (e.state === 'needPhoto') return;
       var row = (rows || []).filter(function (r) { return r && r.orderId === e.orderId; })[0];
       if (!row) return;
@@ -2613,7 +2621,10 @@
     lastPlateTap[orderId] = Date.now();
     if (navigator.vibrate) { try { navigator.vibrate(10); } catch (e) {} }
     var row = (allRows || []).filter(function (x) { return x.orderId === orderId; })[0];
-    var first = (!row || !row.plates || !row.plates.sent) && !outbox.pending(orderId).some(function (e) { return e.kind === 'plate'; });
+    var waiting = outbox.pending(orderId).filter(function (e) { return e.kind === 'plate'; }).length;
+    // Counted + on their way = the ticket: another tap would only make a plate that does not exist.
+    if (row && row.plates && row.plates.total && row.plates.sent + waiting >= row.plates.total) { toast('Every plate on this ticket is already saved — sending…'); return; }
+    var first = (!row || !row.plates || !row.plates.sent) && !waiting;
     if (first) {
       try {
         var input = document.createElement('input');
@@ -2632,6 +2643,7 @@
     }
     outbox.add({ orderId: orderId, kind: 'plate', fn: 'plateOutViaLiff', payload: { orderId: orderId } });
     toast('🍽 Plate saved — sending…');
+    paintPending(); // the button counts it at once
   }
 
   function doNudge(orderId) {
@@ -2776,6 +2788,8 @@
   /** What an attempt's outcome means: 'done' | 'retry' | 'needPhoto' | 'refused'. */
   function classifySend(entry, answer, error) {
     if (error || !answer) return 'retry';
+    // Not a 200: a slow or oversize body, a platform failure. Only "too large" cannot be cured by trying again.
+    if (answer.httpStatus) return answer.httpStatus === 413 ? 'refused' : 'retry';
     if (answer.ok === true) {
       if (entry.kind !== 'photo') return 'done';
       if (entry.fn === 'submitOrderFulfillPhotos') return (answer.missing || []).indexOf(entry.part) >= 0 ? 'retry' : 'done';
@@ -2785,8 +2799,9 @@
     // No word at all, the server's own failure, or a sign-in to be renewed.
     if (!said || /^Server error|Not connected to LINE|Could not confirm who you are/.test(said)) return 'retry';
     if (/not reached the server yet/.test(said)) return 'needPhoto';
-    // A second attempt told "already": the step is done, however it got there.
-    if (entry.attempts > 1 && /already/i.test(said)) return 'done';
+    // A photo sent again after it landed is told "already": done. A stamp's own earlier success is answered ok
+    // (the server records its opId), so "already" there means somebody else did the step — say so.
+    if (entry.kind === 'photo' && entry.attempts > 1 && /already/i.test(said)) return 'done';
     return 'refused';
   }
 
@@ -2802,8 +2817,15 @@
     try { list = env.store.load() || []; } catch (e) { list = []; }
     // A picture that was still being prepared when the page closed is gone.
     list = list.filter(function (e) { return e.ready !== false; });
+    var seen = {}; // every opId this page has had
+    list.forEach(function (e) { seen[e.opId] = true; });
 
     function save() {
+      // Another board page on this phone writes the same list: take in what it added, so neither erases the other's press.
+      try {
+        (env.store.load() || []).forEach(function (e) { if (!seen[e.opId] && e.ready !== false) { seen[e.opId] = true; list.push(e); } });
+      } catch (e) { /* no storage */ }
+      list.forEach(function (e) { seen[e.opId] = true; });
       try { env.store.save(list); } catch (e) { /* memory only: still sent while the page is open */ }
       if (env.onChange) env.onChange();
     }
@@ -2818,7 +2840,7 @@
     /** pictures: a promise of data URLs, for a photo entry. */
     function add(wanted, pictures) {
       var entry = Object.assign({ opId: newOpId(), pressedAt: env.now(), user: env.user() || '', attempts: 0, nextAt: 0 }, wanted);
-      var same = list.filter(function (e) { return e.orderId === entry.orderId && e.kind === entry.kind && (e.part || '') === (entry.part || ''); })[0];
+      var same = list.filter(function (e) { return mine(e) && e.orderId === entry.orderId && e.kind === entry.kind && (e.part || '') === (entry.part || ''); })[0];
       // Pressing the same step again changes nothing: the first press and its time stand. Every plate is a press.
       // The one exception: a Save that is waiting for a photo takes what was typed the second time.
       if (same && entry.kind !== 'photo' && entry.kind !== 'plate') {
@@ -2860,11 +2882,12 @@
         if (env.onRefused) env.onRefused(e, 'Not saved — tell your manager');
       });
       var heads = {};
-      list.forEach(function (e) { var q = queueOf(e); if (!(q in heads) && e.state !== 'needPhoto') heads[q] = e; });
+      // Another person's waiting press is theirs: it neither goes out under this name nor holds up what this person presses.
+      list.forEach(function (e) { var q = queueOf(e); if (!(q in heads) && e.state !== 'needPhoto' && mine(e)) heads[q] = e; });
       var soonest = 0;
       Object.keys(heads).forEach(function (q) {
         var e = heads[q];
-        if (flying[q] || e.ready === false || !mine(e) || (e.after && find(e.after))) return;
+        if (flying[q] || e.ready === false || (e.after && find(e.after))) return;
         if (!force && e.nextAt > now) { if (!soonest || e.nextAt < soonest) soonest = e.nextAt; return; }
         attempt(q, e);
       });
@@ -2900,7 +2923,7 @@
         remove(entry);
         // The picture a stamp was waiting for has arrived: that stamp goes again, after what is queued.
         if (entry.kind === 'photo' && !entry.optional) {
-          list.filter(function (e) { return e.orderId === entry.orderId && e.state === 'needPhoto'; }).forEach(function (e) {
+          list.filter(function (e) { return mine(e) && e.orderId === entry.orderId && e.state === 'needPhoto'; }).forEach(function (e) {
             list.splice(list.indexOf(e), 1);
             e.state = '';
             e.nextAt = 0;
@@ -2910,7 +2933,7 @@
         save();
         if (env.onDone) env.onDone(entry, answer);
       } else if (verdict === 'refused') {
-        var behind = list.slice(list.indexOf(entry) + 1).filter(function (e) { return queueOf(e) === q; });
+        var behind = list.slice(list.indexOf(entry) + 1).filter(function (e) { return queueOf(e) === q && mine(e); });
         var depending = list.filter(function (e) { return e.after === entry.opId; });
         [entry].concat(behind, depending).forEach(remove);
         save();
@@ -2921,6 +2944,7 @@
         if (env.onNeedPhoto) env.onNeedPhoto(entry, String(answer.error || answer.reason));
       } else {
         entry.nextAt = env.now() + OUTBOX_DELAYS[Math.min(entry.attempts, OUTBOX_DELAYS.length) - 1];
+        entry.said = String((answer && (answer.error || answer.reason)) || (error && error.message) || '').slice(0, 200);
         save();
       }
       flush();
@@ -2930,7 +2954,9 @@
       add: add,
       flush: flush,
       all: function () { return list.slice(); },
-      pending: function (orderId) { return list.filter(function (e) { return e.orderId === orderId; }); },
+      /** What the signed-in person is waiting for: what the board paints. */
+      mine: function () { return list.filter(mine); },
+      pending: function (orderId) { return list.filter(function (e) { return e.orderId === orderId && mine(e); }); },
     };
   }
 
@@ -2946,10 +2972,17 @@
   }
 
   /** The pictures in IndexedDB (too big for localStorage); memory when that fails. */
-  function idbPhotoStore(factory) {
+  function idbPhotoStore(factory, wait) {
     var memory = {};
     var kept = true;
     var opened = null;
+    /** WebKit has left an IndexedDB request unanswered for ever: give it this long, and open afresh next time. */
+    function within(promise) {
+      return new Promise(function (resolve, reject) {
+        var timer = setTimeout(function () { opened = null; reject(new Error('IndexedDB did not answer')); }, wait || 4000);
+        promise.then(function (v) { clearTimeout(timer); resolve(v); }, function (e) { clearTimeout(timer); reject(e); });
+      });
+    }
     function db() {
       if (!opened) {
         opened = new Promise(function (resolve, reject) {
@@ -2964,14 +2997,14 @@
       return opened;
     }
     function run(mode, act) {
-      return db().then(function (handle) {
+      return within(db().then(function (handle) {
         return new Promise(function (resolve, reject) {
           var tx = handle.transaction('photos', mode);
           var request = act(tx.objectStore('photos'));
           tx.oncomplete = function () { resolve(request.result); };
           tx.onerror = tx.onabort = function () { reject(tx.error || new Error('IndexedDB')); };
         });
-      });
+      }));
     }
     return {
       put: function (key, value) {
@@ -2980,7 +3013,8 @@
       },
       get: function (key) {
         if (memory[key]) return Promise.resolve(memory[key]);
-        return run('readonly', function (s) { return s.get(key); }).then(function (v) { return v || null; }, function () { return null; });
+        // A read that failed is not a picture that is gone: the outbox tries again.
+        return run('readonly', function (s) { return s.get(key); }).then(function (v) { return v || null; });
       },
       del: function (key) {
         delete memory[key];
@@ -3004,7 +3038,11 @@
     onDone: stepDone, onRefused: stepRefused, onNeedPhoto: stepNeedsPhoto,
     onChange: function () { renderUploadStrip(); },
   });
-  var notices = []; // what could not be saved, until the person dismisses it
+  var NOTICE_KEY = 'davisNotices.v1';
+  var notices = []; // what the person must know, kept on the phone until dismissed
+  try { notices = JSON.parse(window.localStorage.getItem(NOTICE_KEY) || '[]'); } catch (e) { notices = []; }
+  function keepNotices() { try { window.localStorage.setItem(NOTICE_KEY, JSON.stringify(notices.slice(-20))); } catch (e) {} }
+  function addNotice(text) { notices.push(text); keepNotices(); renderUploadStrip(); }
 
   function shortId(orderId) { return String(orderId).replace(/^ORD_\d{8}_/, '#'); }
   var PRESS_NAMES = { bill: 'Bill received', plate: 'Plate out', food: 'Food ready', deliver: 'Delivered' };
@@ -3015,16 +3053,18 @@
     var lines = notices.map(function (n, i) {
       return '<div class="upl bad">⚠ ' + esc(n) + ' <button data-note-x="' + i + '">OK</button></div>';
     });
-    outbox.all().forEach(function (e) {
+    outbox.mine().forEach(function (e) {
       var id = shortId(e.orderId);
       var tries = e.attempts > 1 ? ' (try ' + e.attempts + ')' : '';
+      var stuck = /Could not confirm who you are|Not connected to LINE/.test(e.said || '') ? 'close this page and open it again from LINE'
+        : e.attempts >= 6 ? 'still not sent after ' + e.attempts + ' tries — keep this page open and tell your manager' : '';
       var at = new Date(e.pressedAt).toTimeString().slice(0, 5);
       if (e.state === 'needPhoto') {
         lines.push('<div class="upl bad">📷 ' + id + ' — a photo is missing. Open the order and pick it again; your ' + at + ' press is kept.</div>');
       } else if (e.kind !== 'photo') {
-        lines.push('<div class="upl">⏳ ' + id + ' · ' + PRESS_NAMES[e.kind] + ' ' + at + ' — saved on this phone, sending…' + tries + '</div>');
+        lines.push('<div class="upl' + (stuck ? ' bad' : '') + '">⏳ ' + id + ' · ' + PRESS_NAMES[e.kind] + ' ' + at + ' — saved on this phone, ' + (stuck || 'sending…' + tries) + '</div>');
       } else if (e.optional || e.attempts > 1) {
-        lines.push('<div class="upl">📷 Sending ' + (e.part === 'bill' ? 'bill' : 'food') + ' photo for ' + id + '…' + tries + '</div>');
+        lines.push('<div class="upl' + (stuck ? ' bad' : '') + '">📷 ' + id + ' · ' + (e.part === 'bill' ? 'bill' : 'food') + ' photo — ' + (stuck || 'sending…' + tries) + '</div>');
       }
     });
     el.hidden = !lines.length;
@@ -3034,6 +3074,7 @@
     var b = e.target.closest && e.target.closest('[data-note-x]');
     if (!b) return;
     notices.splice(Number(b.getAttribute('data-note-x')), 1);
+    keepNotices();
     renderUploadStrip();
   });
   // Pressing on is only unsafe when the phone cannot keep the queue itself.
@@ -3051,6 +3092,9 @@
       if (slot) { slot.status = 'sent'; photoFirstPaint(entry.orderId, entry.part); }
       if (entry.optional) { toast('📷 Photo sent for ' + shortId(entry.orderId)); forceRefresh(); }
       return;
+    }
+    if (r && r.pressTimeIgnored) {
+      addNotice(shortId(entry.orderId) + ' · ' + PRESS_NAMES[entry.kind] + ' saved with the time it arrived, not your ' + new Date(entry.pressedAt).toTimeString().slice(0, 5) + ' press — tell your manager if this fines you.');
     }
     var waited = Math.round((Date.now() - entry.pressedAt) / 1000);
     if (waited > 8) clientLog('slow ' + entry.kind + ' ' + entry.orderId + ': answered ' + waited + ' s after the press, try ' + entry.attempts);
@@ -3091,7 +3135,7 @@
     } else {
       delete localFloor[entry.orderId];
     }
-    notices.push(id + ' · ' + (PRESS_NAMES[entry.kind] || 'photo') + ' not saved — ' + message);
+    addNotice(id + ' · ' + (PRESS_NAMES[entry.kind] || 'photo') + ' not saved — ' + message);
     toast(id + ' — ' + message, true);
     clientLog('refused ' + entry.kind + ' ' + entry.orderId + ': ' + String(message).slice(0, 120));
     renderUploadStrip();
@@ -3323,6 +3367,7 @@
       banner.style.display = 'flex';
     }
     render();
+    renderUploadStrip();
   }
 
   liff.init({ liffId: LIFF_ID }).then(function () {

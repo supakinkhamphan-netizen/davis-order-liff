@@ -15,13 +15,14 @@ const calls = [];
 const els = {};
 const el = id => els[id] || (els[id] = { id, value: '', files: [], textContent: '', innerHTML: '', hidden: true, style: {} });
 const inputs = [];
+const stored = new Map();
 const ctx = {
   Date, Object, Array, String, Math, JSON, Promise, console, navigator: {},
   allRows: [], localFloor: undefined, boardGeneration: 0, lastPayload: '', openForms: {}, formDrafts: {}, photoFirst: {}, STAGE_DONE: 2,
-  outbox: { add: e => { const kept = Object.assign({ opId: 'op' + (added.length + 1) }, e); added.push(kept); return kept; }, all: () => queued, pending: id => queued.filter(e => e.orderId === id), flush() {} },
+  outbox: { add: e => { const kept = Object.assign({ opId: 'op' + (added.length + 1) }, e); added.push(kept); return kept; }, all: () => queued, mine: () => queued, pending: id => queued.filter(e => e.orderId === id), flush() {} },
   outboxStore: { kept: () => true }, outboxPhotos: { kept: () => true },
   document: { getElementById: el, addEventListener() {}, createElement: () => { const i = { style: {}, setAttribute() {}, click() {} }; inputs.push(i); return i; }, body: { appendChild() {}, removeChild() {} } },
-  window: { addEventListener() {} },
+  window: { addEventListener() {}, localStorage: { getItem: k => (stored.has(k) ? stored.get(k) : null), setItem: (k, v) => stored.set(k, String(v)) } },
   esc: s => String(s), toast: m => calls.push(['toast', m]), render: () => calls.push(['render']), hasOpenForm: () => false,
   forceRefresh: () => calls.push(['refresh']), publishBoardAfterWrite: () => calls.push(['publish']), clientLog: m => calls.push(['log', m]),
   preparePictures: () => Promise.resolve(['data:x']), photoFirstPaint() {}, photoFirstUpload: (id, kind) => calls.push(['upload', kind]),
@@ -85,4 +86,48 @@ eq('an answered delivery moves the row, forgets the form photos and republishes'
 run("rememberFloor('F', { billAt: 'now' }); stepRefused({ orderId: 'F', kind: 'bill' }, 'Only the kitchen can tap this')");
 eq('a refusal takes the guess back and stays on screen until dismissed', ['F' in run('localFloor'), /F · Bill received not saved — Only the kitchen can tap this/.test(el('uploadStrip').innerHTML)], [false, true]);
 
-setTimeout(() => process.exit(fails ? 1 : 0), 20);
+// plates that are saved but not yet counted are on the button, and the ticket cannot be over-tapped
+calls.length = 0;
+added.length = 0;
+queued = [{ orderId: 'G', kind: 'plate', pressedAt: Date.now(), attempts: 1 }];
+ctx.allRows = [{ orderId: 'G', stage: 0, plates: { sent: 2, total: 3 } }];
+run("lastPlateTap = {}; doPlateOut('G')");
+eq('2 counted + 1 on its way = 3 of 3: a further tap adds nothing and says why', [added.length, calls.some(c => c[0] === 'toast' && /already saved/.test(c[1]))], [0, true]);
+vm.runInContext(cut('  function actionSectionHtml(', '\n  function miniFormHtml('), ctx);
+ctx.me = { isKitchen: true }; ctx.miniFormHtml = () => '';
+ctx.row = { orderId: 'G', stage: 0, is24: true, billAt: '12:00', plates: { sent: 0, total: 3, times: [] } };
+eq('the button says one is on its way', /sent 0\/3 · \+1 sending/.test(run('actionSectionHtml(row, false)')), true);
+
+// a press whose time was not used is said out loud, and survives a reload until dismissed
+queued = [];
+const at = new Date(Date.now() - 2 * 3600000);
+ctx.allRows = [{ orderId: 'H', stage: 1 }];
+ctx.pressedAt = at.getTime();
+run("stepDone({ orderId: 'H', kind: 'deliver', pressedAt: pressedAt, attempts: 9 }, { ok: true, pressTimeIgnored: true })");
+const told = new RegExp('H · Delivered saved with the time it arrived, not your ' + at.toTimeString().slice(0, 5) + ' press');
+eq('the person is told', told.test(el('uploadStrip').innerHTML), true);
+eq('and it is kept on the phone', told.test(JSON.parse(stored.get('davisNotices.v1') || '[]').join('\n')), true);
+
+// long waits say what to do
+queued = [
+  { orderId: 'I', kind: 'deliver', pressedAt: Date.now(), attempts: 8 },
+  { orderId: 'J', kind: 'bill', pressedAt: Date.now(), attempts: 2, said: 'Could not confirm who you are — close this page' },
+];
+run('renderUploadStrip()');
+eq('after many tries: keep the page open and tell the manager', /I · [^<]*still not sent after 8 tries — keep this page open and tell your manager/.test(el('uploadStrip').innerHTML), true);
+eq('a sign-in that lapsed: open the board again from LINE', /J · [^<]*close this page and open it again from LINE/.test(el('uploadStrip').innerHTML), true);
+
+// the board's call keeps the HTTP status, so a body that never arrived is not read as a refusal
+const net = { status: 200, body: '{"ok":true}' };
+const api = { Promise, Object, JSON, setTimeout, clearTimeout, API_URL: '/x', fetch: () => Promise.resolve({ status: net.status, ok: net.status === 200, json: () => new Promise((res, rej) => { try { res(JSON.parse(net.body)); } catch (e) { rej(e); } }) }) };
+vm.createContext(api);
+vm.runInContext(cut('  function callApiSend(fn, payload) {', '\n  /**\n   * Opening'), api);
+(async () => {
+  const call = () => vm.runInContext("callApiSend('billReceivedViaLiff', {})", api).catch(e => ({ threw: e.message.slice(0, 20) }));
+  eq('200 is as before', await call(), { ok: true });
+  net.status = 408; net.body = '{"ok":false,"error":"too slow"}';
+  eq('a 408 answer says it was a 408', await call(), { ok: false, error: 'too slow', httpStatus: 408 });
+  net.status = 413; net.body = 'FUNCTION_PAYLOAD_TOO_LARGE';
+  eq('the platform\'s own 413 (not JSON) is "retake the photo", not an endless retry', await call(), { ok: false, error: 'Retake the photo', httpStatus: 413 });
+  process.exit(fails ? 1 : 0);
+})();

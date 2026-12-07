@@ -21,7 +21,7 @@ function phone(opts) {
   const disk = { list: '[]', photos: new Map() };
   const p = { clock: 1000000, user: 'u1', sent: [], done: [], refused: [], needs: [], answer: () => ({ ok: true }), disk, timers: [] };
   p.open = () => {
-    const ctx = vm.createContext({ Object, Promise, JSON, Math, Uint8Array, String, Array, Error, crypto: require('crypto').webcrypto, window: {} });
+    const ctx = vm.createContext({ Object, Promise, JSON, Math, Uint8Array, String, Array, Error, crypto: require('crypto').webcrypto, window: {}, setTimeout, clearTimeout });
     vm.runInContext(BLOCK, ctx);
     const store = opts.brokenStore ? { load() { throw new Error('no storage'); }, save() { throw new Error('no storage'); } }
       : { load: () => JSON.parse(disk.list), save: list => { disk.list = JSON.stringify(list); } };
@@ -154,6 +154,56 @@ async function test(name, fn) {
     assert.strictEqual(p.sent.length, 1);
   });
 
+  await test("another person's waiting press neither blocks mine nor counts as mine", async () => {
+    const p = phone();
+    p.answer = () => new Error('offline');
+    p.box.add(bill('A'));
+    await settle();
+    p.user = 'u2';
+    p.sent.length = 0;
+    p.answer = () => ({ ok: true });
+    assert.deepStrictEqual(p.box.pending('A'), []);
+    p.box.add(bill('A'));
+    p.box.add(deliver('A'));
+    await settle();
+    assert.deepStrictEqual(names(p), ['stamp A', 'stamp A']);
+    assert.deepStrictEqual(p.box.mine(), []);
+    assert.deepStrictEqual(p.box.all().map(e => e.user), ['u1'], 'theirs is still there for them');
+  });
+
+  await test('two board pages on one phone do not erase each other\'s presses', async () => {
+    const p = phone();
+    p.answer = () => new Error('offline');
+    const first = p.box;
+    const second = p.open();
+    first.add(bill('A'));
+    await settle();
+    second.add(bill('B'));
+    await settle();
+    first.add(bill('C'));
+    await settle();
+    assert.deepStrictEqual(JSON.parse(p.disk.list).map(e => e.orderId).sort(), ['A', 'B', 'C']);
+  });
+
+  await test('a phone whose IndexedDB never answers still sends, and does not call the picture lost', async () => {
+    const p = phone();
+    const never = () => ({ open: () => ({}) });
+    const store = p.ctx.idbPhotoStore(never, 20);
+    await store.put('k', ['data:x']);
+    assert.deepStrictEqual(await store.get('k'), ['data:x']);
+    assert.strictEqual(store.kept(), false);
+    await assert.rejects(store.get('from-before-a-reload'), /IndexedDB/);
+    await store.del('k');
+  });
+
+  await test('what the server said last is kept for the screen', async () => {
+    const p = phone();
+    p.answer = () => ({ ok: false, error: 'Could not confirm who you are — close this page and open it from LINE again' });
+    p.box.add(bill('A'));
+    await settle();
+    assert.match(p.box.mine()[0].said, /Could not confirm/);
+  });
+
   await test('a refusal removes the press and what was waiting on it, and says why', async () => {
     const p = phone();
     p.answer = () => ({ ok: false, error: 'This order was cancelled' });
@@ -262,7 +312,13 @@ async function test(name, fn) {
     assert.strictEqual(c({}, { ok: false, error: 'Could not confirm who you are — close this page and open it from LINE again' }), 'retry');
     assert.strictEqual(c({}, {}), 'retry');
     assert.strictEqual(c({}, { ok: false, reason: 'Bill already received at 12:00' }), 'refused');
-    assert.strictEqual(c({ attempts: 2 }, { ok: false, reason: 'Bill already received at 12:00' }), 'done');
+    // A stamp's own earlier success is answered as a duplicate (ok), so "already" is someone else's step: say so.
+    assert.strictEqual(c({ attempts: 2 }, { ok: false, reason: 'Bill already received at 12:00' }), 'refused');
+    assert.strictEqual(c({ kind: 'photo', part: 'kitchen', attempts: 2 }, { ok: false, error: 'The kitchen already marked this one ready' }), 'done');
+    // The request never reached the code that could refuse it.
+    assert.strictEqual(c({}, { ok: false, error: 'the request body did not arrive within 25000 ms', httpStatus: 408 }), 'retry');
+    assert.strictEqual(c({}, { ok: false, error: 'anything', httpStatus: 502 }), 'retry');
+    assert.strictEqual(c({ kind: 'photo', part: 'bill' }, { ok: false, error: 'Retake the photo', httpStatus: 413 }), 'refused');
     assert.strictEqual(c({ kind: 'photo', part: 'food', fn: 'submitOrderFulfillPhotos' }, { ok: true, missing: ['food'] }), 'retry');
     assert.strictEqual(c({ kind: 'photo', part: 'food', fn: 'submitOrderFulfillPhotos' }, { ok: true, missing: ['bill'] }), 'done');
     assert.strictEqual(c({ kind: 'photo', part: 'kitchen', fn: 'submitOrderFoodForm' }, { ok: true, photos: 0 }), 'retry');
