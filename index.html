@@ -77,6 +77,7 @@
      while scrolling — it was pinned at 56px against a ~70px header. Both now
      come from the same token. */
   .tabs { display:flex; height:var(--tabs-h); position:sticky; top:var(--head-h); background:var(--bg); z-index:5; box-shadow:0 1px 0 var(--line); }
+  .tabs a { flex:1; text-align:center; padding:12px; font-size:15px; font-weight:600; color:var(--ink-2); text-decoration:none; }
   .tabs button { flex:1; border:none; background:none; padding:12px; font-size:15px; font-weight:600; color:var(--ink-2); font-family:inherit; }
   .tabs button.active { color:var(--accent); border-bottom:3px solid var(--accent); font-weight:700; }
   #list { padding:12px; max-width:520px; margin:0 auto; }
@@ -279,6 +280,8 @@
     <!-- Hidden until whoAmI resolves a manager/venue_manager role — 'staff'
          never sees this tab exist, same boundary the backend enforces. -->
     <button id="tabManager" style="display:none">ผู้บริหาร</button>
+    <!-- v48: orders, fines and reconciliation, for manager / hr / account (whoAmI canData). -->
+    <a id="tabData" href="data.html" style="display:none">ข้อมูล</a>
     <button id="bellBtn" onclick="toggleBell()" title="Sound on new order / food ready" style="margin-left:auto;flex:0 0 auto;min-width:44px">🔔</button>
   </div>
   <div id="offlineBar"><span id="offlineText"></span><button onclick="forceRefresh()">Try again</button></div>
@@ -3423,6 +3426,7 @@
       if (me.canSeeSales || me.role === 'manager' || me.role === 'venue_manager') {
         document.getElementById('tabManager').style.display = '';
       }
+      if (me.canData) document.getElementById('tabData').style.display = '';
       // Phase 19: a kitchen hand opens on their own shop's queue. Only when
       // they have not chosen shops themselves — the chips still work.
       if (me.isKitchen && !me.isRunner && me.venues && me.venues.length && !shopFilters.length) {
