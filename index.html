@@ -2752,6 +2752,245 @@
   // retries, and a strip at the top says what is still on its way. The
   // server sends the Delivered card when the handover photo lands (or from
   // its 5-minute sweep if it never does), so nothing is lost by splitting.
+  // ==== outbox:start
+  // v48 — the outbox. A step press is written down on the phone first and sent
+  // until the server answers, so a dead network no longer costs anyone the time
+  // of their press: each attempt says how long ago the press was (ageMs) and
+  // carries one opId, which the server records once.
+  //
+  // An entry: {opId, orderId, kind: 'bill'|'plate'|'food'|'deliver'|'photo',
+  // fn, payload, pressedAt, user, part?, optional?, after?, ready?, state?}.
+  // Entries of one order go out in the order they were made (photos before the
+  // stamp that needs them). An `optional` photo (kitchen, first plate) has a
+  // queue of its own, and `after` holds it until that stamp is through.
+  var OUTBOX_DELAYS = [3000, 6000, 15000, 30000, 60000];
+  var OUTBOX_MAX_AGE = 12 * 3600000;
+  var PHOTO_FIELD = { food: 'foodPhotoDataUrls', bill: 'billPhotoDataUrls', kitchen: 'photoDataUrls', plate: 'photoDataUrls' };
+
+  function newOpId() {
+    var out = '';
+    try {
+      var bytes = crypto.getRandomValues(new Uint8Array(16));
+      for (var i = 0; i < bytes.length; i++) out += ('0' + bytes[i].toString(16)).slice(-2);
+    } catch (e) {
+      while (out.length < 32) out += Math.floor(Math.random() * 16).toString(16);
+    }
+    return out;
+  }
+
+  /** What an attempt's outcome means: 'done' | 'retry' | 'needPhoto' | 'refused'. */
+  function classifySend(entry, answer, error) {
+    if (error || !answer) return 'retry';
+    if (answer.ok === true) {
+      if (entry.kind !== 'photo') return 'done';
+      if (entry.fn === 'submitOrderFulfillPhotos') return (answer.missing || []).indexOf(entry.part) >= 0 ? 'retry' : 'done';
+      return answer.photos === 0 ? 'retry' : 'done';
+    }
+    var said = String(answer.error || answer.reason || '');
+    // No word at all, the server's own failure, or a sign-in to be renewed.
+    if (!said || /^Server error|Not connected to LINE|Could not confirm who you are/.test(said)) return 'retry';
+    if (/not reached the server yet/.test(said)) return 'needPhoto';
+    // A second attempt told "already": the step is done, however it got there.
+    if (entry.attempts > 1 && /already/i.test(said)) return 'done';
+    return 'refused';
+  }
+
+  /**
+   * env: store {load, save} · photos {put, get, del} · send(fn, payload) ->
+   * Promise · now() · setTimer(fn, ms) · user() · onDone(entry, answer) ·
+   * onRefused(entry, message) · onNeedPhoto(entry, message) · onChange()
+   */
+  function createOutbox(env) {
+    var list = [];
+    var flying = {}; // queue -> true while its first entry is on its way
+    var timerAt = 0;
+    try { list = env.store.load() || []; } catch (e) { list = []; }
+    // A picture that was still being prepared when the page closed is gone.
+    list = list.filter(function (e) { return e.ready !== false; });
+
+    function save() {
+      try { env.store.save(list); } catch (e) { /* memory only: still sent while the page is open */ }
+      if (env.onChange) env.onChange();
+    }
+    function queueOf(e) { return e.optional ? e.orderId + '#' + e.part : e.orderId; }
+    function find(opId) { return list.filter(function (e) { return e.opId === opId; })[0]; }
+    function remove(entry) {
+      list = list.filter(function (e) { return e !== entry; });
+      if (entry.kind === 'photo') env.photos.del(entry.opId);
+    }
+    function mine(entry) { var u = env.user(); return !entry.user || !u || entry.user === u; }
+
+    /** pictures: a promise of data URLs, for a photo entry. */
+    function add(wanted, pictures) {
+      var entry = Object.assign({ opId: newOpId(), pressedAt: env.now(), user: env.user() || '', attempts: 0, nextAt: 0 }, wanted);
+      var same = list.filter(function (e) { return e.orderId === entry.orderId && e.kind === entry.kind && (e.part || '') === (entry.part || ''); })[0];
+      // Pressing the same step again changes nothing: the first press and its time stand. Every plate is a press.
+      if (same && entry.kind !== 'photo' && entry.kind !== 'plate') { flush(true); return same; }
+      if (same && entry.kind === 'photo') { // a retake takes the old picture's place in the queue
+        list[list.indexOf(same)] = entry;
+        env.photos.del(same.opId);
+      } else {
+        list.push(entry);
+      }
+      if (entry.kind === 'photo') {
+        entry.ready = false;
+        Promise.resolve(pictures).then(function (urls) { return urls || []; }, function () { return []; }).then(function (urls) {
+          if (find(entry.opId) !== entry) return;
+          if (!urls.length) {
+            remove(entry);
+            save();
+            if (env.onRefused) env.onRefused(entry, 'Retake the photo');
+            return flush();
+          }
+          return Promise.resolve(env.photos.put(entry.opId, urls)).then(function () { entry.ready = true; save(); flush(); });
+        });
+      }
+      save();
+      flush();
+      return entry;
+    }
+
+    /** force: now, whatever the retry delay says (back online, page shown, page opened). */
+    function flush(force) {
+      var now = env.now();
+      list.slice().forEach(function (e) {
+        if (now - e.pressedAt <= OUTBOX_MAX_AGE) return;
+        remove(e);
+        save();
+        if (env.onRefused) env.onRefused(e, 'Not saved — tell your manager');
+      });
+      var heads = {};
+      list.forEach(function (e) { var q = queueOf(e); if (!(q in heads) && e.state !== 'needPhoto') heads[q] = e; });
+      var soonest = 0;
+      Object.keys(heads).forEach(function (q) {
+        var e = heads[q];
+        if (flying[q] || e.ready === false || !mine(e) || (e.after && find(e.after))) return;
+        if (!force && e.nextAt > now) { if (!soonest || e.nextAt < soonest) soonest = e.nextAt; return; }
+        attempt(q, e);
+      });
+      if (soonest && (!timerAt || soonest < timerAt || timerAt <= now)) {
+        timerAt = soonest;
+        env.setTimer(function () { timerAt = 0; flush(); }, soonest - now);
+      }
+    }
+
+    function attempt(q, entry) {
+      flying[q] = true;
+      entry.attempts++;
+      entry.nextAt = 0;
+      save();
+      var payload = entry.kind === 'photo'
+        ? Promise.resolve(env.photos.get(entry.opId)).then(function (urls) {
+          if (!urls || !urls.length) throw { gone: true };
+          var p = Object.assign({}, entry.payload);
+          p[PHOTO_FIELD[entry.part]] = urls;
+          return p;
+        })
+        : Promise.resolve(Object.assign({}, entry.payload, { opId: entry.opId, ageMs: Math.max(0, env.now() - entry.pressedAt) }));
+      payload.then(function (p) { return env.send(entry.fn, p); })
+        .then(function (answer) { settle(q, entry, answer, null); }, function (error) { settle(q, entry, null, error || new Error('failed')); });
+    }
+
+    function settle(q, entry, answer, error) {
+      delete flying[q];
+      if (find(entry.opId) !== entry) return flush(); // replaced by a retake meanwhile
+      if (error && error.gone) { remove(entry); save(); return flush(); }
+      var verdict = classifySend(entry, answer, error);
+      if (verdict === 'done') {
+        remove(entry);
+        // The picture a stamp was waiting for has arrived: that stamp goes again, after what is queued.
+        if (entry.kind === 'photo' && !entry.optional) {
+          list.filter(function (e) { return e.orderId === entry.orderId && e.state === 'needPhoto'; }).forEach(function (e) {
+            list.splice(list.indexOf(e), 1);
+            e.state = '';
+            e.nextAt = 0;
+            list.push(e);
+          });
+        }
+        save();
+        if (env.onDone) env.onDone(entry, answer);
+      } else if (verdict === 'refused') {
+        var behind = list.slice(list.indexOf(entry) + 1).filter(function (e) { return queueOf(e) === q; });
+        var depending = list.filter(function (e) { return e.after === entry.opId; });
+        [entry].concat(behind, depending).forEach(remove);
+        save();
+        if (env.onRefused) env.onRefused(entry, String(answer.error || answer.reason || 'Could not save'));
+      } else if (verdict === 'needPhoto') {
+        entry.state = 'needPhoto';
+        save();
+        if (env.onNeedPhoto) env.onNeedPhoto(entry, String(answer.error || answer.reason));
+      } else {
+        entry.nextAt = env.now() + OUTBOX_DELAYS[Math.min(entry.attempts, OUTBOX_DELAYS.length) - 1];
+        save();
+      }
+      flush();
+    }
+
+    return {
+      add: add,
+      flush: flush,
+      all: function () { return list.slice(); },
+      pending: function (orderId) { return list.filter(function (e) { return e.orderId === orderId; }); },
+    };
+  }
+
+  /** The queue in localStorage; memory when the phone will not keep it. */
+  function localOutboxStore(storage) {
+    var memory = [];
+    var kept = true;
+    return {
+      load: function () { try { return JSON.parse(storage().getItem('davisOutbox.v1') || '[]'); } catch (e) { kept = false; return memory; } },
+      save: function (list) { memory = list; try { storage().setItem('davisOutbox.v1', JSON.stringify(list)); kept = true; } catch (e) { kept = false; } },
+      kept: function () { return kept; },
+    };
+  }
+
+  /** The pictures in IndexedDB (too big for localStorage); memory when that fails. */
+  function idbPhotoStore(factory) {
+    var memory = {};
+    var kept = true;
+    var opened = null;
+    function db() {
+      if (!opened) {
+        opened = new Promise(function (resolve, reject) {
+          var request = factory().open('davisOutbox', 1);
+          request.onupgradeneeded = function () { request.result.createObjectStore('photos'); };
+          request.onsuccess = function () { resolve(request.result); };
+          request.onerror = function () { reject(request.error); };
+          request.onblocked = function () { reject(new Error('blocked')); };
+        });
+        opened.catch(function () { opened = null; });
+      }
+      return opened;
+    }
+    function run(mode, act) {
+      return db().then(function (handle) {
+        return new Promise(function (resolve, reject) {
+          var tx = handle.transaction('photos', mode);
+          var request = act(tx.objectStore('photos'));
+          tx.oncomplete = function () { resolve(request.result); };
+          tx.onerror = tx.onabort = function () { reject(tx.error || new Error('IndexedDB')); };
+        });
+      });
+    }
+    return {
+      put: function (key, value) {
+        memory[key] = value;
+        return run('readwrite', function (s) { return s.put(value, key); }).then(function () {}, function () { kept = false; });
+      },
+      get: function (key) {
+        if (memory[key]) return Promise.resolve(memory[key]);
+        return run('readonly', function (s) { return s.get(key); }).then(function (v) { return v || null; }, function () { return null; });
+      },
+      del: function (key) {
+        delete memory[key];
+        return run('readwrite', function (s) { return s.delete(key); }).then(function () {}, function () {});
+      },
+      kept: function () { return kept; },
+    };
+  }
+  // ==== outbox:end
+
   var pendingUploads = {}; // orderId -> {label, attempt, status, retry}
   function renderUploadStrip() {
     var el = document.getElementById('uploadStrip');
