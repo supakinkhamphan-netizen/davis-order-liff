@@ -26,6 +26,11 @@ eq('an opened order shows its timeline, escaped, and only web links for photos',
 const csv = run('ordersCsv([order])');
 eq('the orders file has one line per order with the times', [csv.split('\r\n').length, /ORD_1,2026-12-08,13:00,AMORE,.*13:02,Cee,,,13:20,Sam/.test(csv.split('\r\n')[1])], [2, true]);
 
+ctx.os = [{ status: 'ส่งมอบแล้ว', amount: 100 }, { status: 'บันทึกแล้ว', amount: 50 }, { status: 'ยกเลิก', amount: 500 }, { status: 'อาหารพร้อม', amount: null }];
+eq('the orders headline counts delivered money only, like the reconciliation', run('deliveredSum(os)'), 150);
+ctx.fs = [{ baht: 70, payable: true, status: 'ยืนยัน' }, { baht: 70, payable: false, status: '' }, { baht: 70, payable: false, status: 'ยกเลิก' }, { baht: 0, payable: false, status: 'บันทึก' }];
+eq('the fines headline separates what is deducted from what is not settled', run('fineSums(fs)'), { payable: 70, open: 70 });
+eq('the file starts with a byte-order mark written as an escape', SRC.includes("'\\uFEFF'"), true);
 eq('the editor offers what the person already has, so saving cannot drop it', run("withCurrent(['runner', 'kitchen'], ['kitchen', 'chef'])"), ['runner', 'kitchen', 'chef']);
 eq('the address bar keeps the view, never a person\'s name', run("queryOf({ tab: 'fines', from: '2026-12-01', to: '2026-12-08', person: 'Cee', shop: '', status: '', month: '' })"), '?tab=fines&from=2026-12-01&to=2026-12-08');
 eq('and reads it back', run("stateOf('?tab=orders&shop=NOT%20IN%20BANGKOK&status=%E0%B8%A2%E0%B8%81%E0%B9%80%E0%B8%A5%E0%B8%B4%E0%B8%81&liff.state=x')"), { tab: 'orders', from: '', to: '', shop: 'NOT IN BANGKOK', status: 'ยกเลิก', month: '', person: '' });
