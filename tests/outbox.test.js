@@ -182,6 +182,22 @@ async function test(name, fn) {
     assert.strictEqual(p.sent[2].payload.opId, p.sent[0].payload.opId);
   });
 
+  await test('Save again while a photo is missing: the new amount, the first press time', async () => {
+    const p = phone();
+    p.answer = () => ({ ok: false, error: 'The bill has not reached the server yet — wait for "📷 sent" on the form, then Save again' });
+    const first = p.box.add(deliver('A'));
+    await settle();
+    p.clock += 90000;
+    p.answer = () => ({ ok: true, missing: [] });
+    const again = Object.assign(deliver('A'), { pressedAt: p.clock });
+    again.payload.amount = '120';
+    assert.strictEqual(p.box.add(again).opId, first.opId);
+    p.box.add(photo('A', 'bill'), Promise.resolve(['data:bill']));
+    await settle();
+    const last = p.sent[p.sent.length - 1].payload;
+    assert.deepStrictEqual([last.amount, last.ageMs, last.opId], ['120', 90000, first.opId]);
+  });
+
   await test('the kitchen photo waits for its stamp, and a stuck one never blocks the delivery', async () => {
     const p = phone();
     p.answer = fn => new Error('offline');

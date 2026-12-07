@@ -9,7 +9,8 @@ let fails=0; const eq=(l,g,w)=>{const ok=JSON.stringify(g)===JSON.stringify(w); 
 const sent=[];
 const ctx={Promise,Math,Object,console,setTimeout,idToken:'',accessToken:'',photoFirst:{},document:{getElementById:()=>({addEventListener(){}})},performance:{now:()=>95000},
   shrinkAll:(files,done)=>done(files.map(()=> 'data:image/jpeg;base64,AA')),photoFirstPaint(){},toast(){},clientLog(){},
-  callApi:(fn,p)=>{sent.push([fn,p]);return Promise.resolve({ok:true});}};
+  preparePictures:()=>Promise.resolve(['data:image/jpeg;base64,AA']),
+  outbox:{add:e=>{sent.push([e.fn,e.payload,e]);return e;}}};
 vm.createContext(ctx); vm.runInContext(SRC.slice(a,b),ctx);
 (async()=>{
   vm.runInContext("photoFirstUpload('ORD_9','food',['f1'],'pick')",ctx);
