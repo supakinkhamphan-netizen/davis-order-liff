@@ -39,21 +39,20 @@ let fails=0; const eq=(l,g,w)=>{const ok=JSON.stringify(g)===JSON.stringify(w); 
   const el=(id)=>els[id]||(els[id]={id,value:'',files:[],textContent:'',style:{},disabled:false});
   const c3={Promise,Date,Object,Array,Math,String,console,idToken:'',accessToken:'',openForms:{},formDrafts:{},
     photoFirst:{ORD_4:{food:{status:'sent',files:['f'],promise:Promise.resolve(true)},bill:{status:'sent',files:['b'],promise:Promise.resolve(true)}}},
-    document:{getElementById:el},alreadySavedHere:()=>false,toast(){},render(){},clientLog(){},applyLocalStage(){},forceRefresh(){},publishBoardAfterWrite(){},
-    photoFirstReady:(id,food,bill)=>{calls.push(['ready',food,bill]);return Promise.resolve(true);},
-    photoFirstUpload(){}, setInterval, clearInterval,
-    callApi:(fn,p)=>{calls.push([fn,p]);return Promise.resolve({ok:true,_ms:100});}};
+    document:{getElementById:el},alreadySavedHere:()=>false,toast(){},render(){},paintPending(){},shortId:x=>x,
+    photoFirstUpload:(id,kind)=>calls.push(['upload',kind]), preparePictures:()=>Promise.resolve(['d']),
+    outbox:{add:e=>{calls.push(['add',e]);return Object.assign({opId:'op'},e);},pending:()=>[]}};
   vm.createContext(c3);
   vm.runInContext(cut('  function submitWithPhoto(','\n  function ')+'\n',c3);
   el('amt-ORD_4').value='753'; el('pay-ORD_4').value='Card'; el('food-ORD_4'); el('photo-ORD_4');
+  const before=Date.now();
   vm.runInContext("submitWithPhoto('ORD_4','submitOrderFulfillForm',2,'runner')",c3);
-  await new Promise(r=>setTimeout(r,20));
   eq('no "take the photo again" message',el('err-ORD_4').textContent.indexOf('No photo')<0,true);
-  eq('the photos already sent are used',calls[0],['ready',['f'],['b']]);
-  eq('and the handover is stamped',calls.some(c=>c[0]==='submitOrderFulfillForm'),true);
-  // v45: the stamp carries how long Save waited, so the server stamps the press.
-  const st=calls.find(c=>c[0]==='submitOrderFulfillForm');
-  eq('the stamp says how long Save waited',typeof st[1].waitedMs==='number'&&st[1].waitedMs>=0,true);
+  eq('the photos already sent are not sent again',calls.filter(c=>c[0]==='upload'),[]);
+  // v48: the press is written down at once, with its time; no waiting for the network.
+  const st=calls.find(c=>c[0]==='add')[1];
+  eq('the handover is stamped',[st.kind,st.fn,st.payload.stampOnly,st.payload.amount,st.payload.payment,st.payload.ticketId],['deliver','submitOrderFulfillForm',true,'753','Card','ORD_4']);
+  eq('with the time Save was pressed',st.pressedAt>=before&&st.pressedAt<=Date.now(),true);
   // a photo that FAILED to upload still has to be taken again
   c3.photoFirst.ORD_5={food:{status:'failed',files:['f']},bill:{status:'sent',files:['b']}};
   el('amt-ORD_5').value='100'; el('food-ORD_5'); el('photo-ORD_5');

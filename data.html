@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ข้อมูล Davis Order</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<style>
+  :root { color-scheme: dark; --bg:#23272E; --panel:#262B33; --line:#2F353E; --ink:#E8EBF0; --ink-2:#9AA3B2; --ok:#6FD39A; --accent:#2FA39A; --accent-ink:#08201E; --warn-ink:#E3B341; --danger:#F08C8C; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:'IBM Plex Sans Thai',-apple-system,'Helvetica Neue',sans-serif; background:var(--bg); color:var(--ink); font-size:14px; -webkit-font-smoothing:antialiased; }
+  header { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px 16px; background:var(--panel); }
+  h1 { font-size:17px; margin:0; } .who { color:var(--ink-2); font-size:12px; }
+  a { color:var(--accent); }
+  nav { display:flex; overflow-x:auto; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:5; }
+  nav button { flex:1 0 auto; background:none; border:0; border-bottom:3px solid transparent; color:var(--ink-2); font:600 15px inherit; font-family:inherit; padding:12px 16px; }
+  nav button.on { color:var(--accent); border-bottom-color:var(--accent); }
+  main { max-width:1200px; margin:0 auto; padding:14px 12px 60px; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:end; margin-bottom:12px; }
+  label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--ink-2); }
+  input, select { font:14px inherit; font-family:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:9px 10px; min-height:40px; }
+  button.btn { font:700 14px inherit; font-family:inherit; border:0; border-radius:10px; padding:10px 16px; min-height:40px; background:var(--accent); color:var(--accent-ink); }
+  button.btn.quiet { background:var(--panel); color:var(--ink); border:1px solid var(--line); }
+  button.btn.danger { background:var(--danger); color:#2A0E0E; }
+  button.btn:disabled { opacity:.5; }
+  .note { color:var(--ink-2); margin:6px 0 10px; } .warn { color:var(--warn-ink); } .err { color:var(--danger); margin:8px 0; } .good { color:var(--ok); }
+  .scroll { overflow-x:auto; border:1px solid var(--line); border-radius:12px; }
+  table { width:100%; border-collapse:collapse; min-width:640px; }
+  th, td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; color:var(--ink-2); background:var(--panel); white-space:nowrap; }
+  td.n { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  td.t { white-space:nowrap; font-variant-numeric:tabular-nums; }
+  tr.row { cursor:pointer; } tr.row:hover td { background:var(--panel); }
+  tr.detail td { background:var(--panel); }
+  .step { display:flex; gap:10px; padding:3px 0; } .step b { min-width:112px; } .step .at { color:var(--ink-2); min-width:44px; }
+  h2 { font-size:15px; margin:18px 0 8px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:10px; }
+  .person { display:flex; justify-content:space-between; gap:10px; align-items:center; cursor:pointer; }
+  .checks { display:flex; flex-wrap:wrap; gap:8px; margin:6px 0 12px; }
+  .checks label { flex-direction:row; align-items:center; gap:6px; font-size:14px; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:999px; padding:6px 12px; }
+  .checks input { min-height:0; }
+  .off { opacity:.55; }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>📊 ข้อมูล Davis Order</h1><div class="who" id="who">กำลังเชื่อมต่อ LINE…</div></div>
+  <a href="index.html">กลับไปบอร์ด</a>
+</header>
+<nav id="tabs"></nav>
+<main id="main"><div class="note">กำลังโหลด…</div></main>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script>
+  var LIFF_ID = '2011596506-zeXSQTrJ';
+  var API_URL = 'https://project-nv0sp.vercel.app/api/exec';
+
+  // ==== pure:start
+  var TABS = ['orders', 'fines', 'recon', 'staff', 'settings'];
+  var TAB_NAMES = { orders: 'ออเดอร์', fines: 'ค่าปรับ', recon: 'กระทบยอด', staff: 'พนักงาน', settings: 'ตั้งค่า' };
+  var ROLE_NAMES = { staff: 'พนักงาน', runner: 'รันเนอร์', kitchen: 'ครัว', cashier: 'แคชเชียร์', venue_manager: 'ผู้จัดการร้าน', manager: 'ผู้จัดการ (ผู้บริหาร)', hr: 'HR', account: 'บัญชี' };
+  var KEPT = ['tab', 'from', 'to', 'shop', 'status', 'month']; // what the address bar remembers; never a person's name
+
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+  }
+  function safeUrl(u) { return /^https?:\/\//i.test(String(u || '')) ? String(u) : ''; }
+  function hm(stamp) { return String(stamp || '').slice(11, 16); }
+  function baht(n) { return n == null ? '' : Number(n).toLocaleString('en-US'); }
+
+  /** The choices, plus whatever the person already has (typed in the sheet): saving must not drop it. */
+  function withCurrent(choices, current) {
+    return choices.concat(current.filter(function (v) { return choices.indexOf(v) < 0; }));
+  }
+
+  /** Money actually handed over, the way the reconciliation counts it: a cancelled order keeps its amount but pays nothing. */
+  function deliveredSum(orders) {
+    return orders.reduce(function (n, o) { return n + (o.status === 'ส่งมอบแล้ว' || o.status === 'บันทึกแล้ว' ? o.amount || 0 : 0); }, 0);
+  }
+  /** What is deducted (settled), and what is still open (waiting, under review, notice not delivered). */
+  function fineSums(fines) {
+    return fines.reduce(function (s, f) {
+      if (f.payable) s.payable += f.baht;
+      else if (f.status !== 'ยกเลิก') s.open += f.baht;
+      return s;
+    }, { payable: 0, open: 0 });
+  }
+
+  function stateOf(search) {
+    var s = { tab: '', from: '', to: '', shop: '', status: '', month: '', person: '' };
+    String(search || '').replace(/^\?/, '').split('&').forEach(function (pair) {
+      var i = pair.indexOf('=');
+      var key = pair.slice(0, i);
+      if (i > 0 && KEPT.indexOf(key) >= 0) { try { s[key] = decodeURIComponent(pair.slice(i + 1)); } catch (e) { /* not ours */ } }
+    });
+    if (TABS.indexOf(s.tab) < 0) s.tab = 'orders';
+    return s;
+  }
+  function queryOf(state) {
+    return '?' + KEPT.filter(function (k) { return state[k]; }).map(function (k) { return k + '=' + encodeURIComponent(state[k]); }).join('&');
+  }
+
+  function csvCell(v) {
+    if (typeof v === 'number') return String(v);
+    var s = String(v == null ? '' : v);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // a spreadsheet must read it as text
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  function csvOf(headers, rows) {
+    return '\uFEFF' + [headers].concat(rows).map(function (r) { return r.map(csvCell).join(','); }).join('\r\n');
+  }
+  function ordersCsv(rows) {
+    return csvOf(['เลขออเดอร์', 'รอบขาย', 'เวลาสั่ง', 'ร้านที่ขาย', 'ร้านที่ซื้อ', 'ส่งที่', 'แขก', 'รายการ', 'ยอดเงิน', 'จ่ายด้วย', 'สถานะ', 'รับบิล', 'ผู้รับบิล', 'อาหารพร้อม', 'ผู้กดพร้อม', 'ส่งมอบ', 'ผู้ส่ง'],
+      rows.map(function (o) {
+        return [o.id, o.day, hm(o.orderedAt), o.shop, o.buyer, o.place, o.guest, o.items, o.amount, o.payment, o.status, hm(o.billAt), o.billBy, hm(o.readyAt), o.readyBy, hm(o.deliveredAt), o.deliveredBy];
+      }));
+  }
+  function finesCsv(rows) {
+    return csvOf(['เลขออเดอร์', 'รอบขาย', 'ขั้น', 'ควรเสร็จ', 'เสร็จจริง', 'สาย (นาที)', 'ระดับ', 'ยอดหัก', 'ผู้ถูกหัก', 'สถานะอุทธรณ์', 'อุทธรณ์ได้ถึง'],
+      rows.map(function (f) { return [f.orderId, f.day, f.leg, f.due, f.actual, f.lateMin, f.band, f.baht, f.person, f.status, f.appealDue]; }));
+  }
+  function deductionsCsv(rows) {
+    return csvOf(['ส่งเมื่อ', 'เลขออเดอร์', 'ขั้น', 'ชื่อ', 'ประเภท', 'บาท', 'สถานะ SLA'],
+      rows.map(function (d) { return [d.sentAt, d.orderId, d.step, d.name, d.type, d.baht, d.slaStatus]; }));
+  }
+  function reconCsv(month, rows) {
+    return csvOf(['เดือน', 'ร้านที่ขาย', 'ร้านที่ซื้อ', 'จำนวนออเดอร์', 'ยอดรวม'], rows.map(function (r) { return [month, r.seller, r.buyer, r.count, r.amount]; }));
+  }
+  function zonesCsv(month, rows) {
+    return csvOf(['เดือน', 'โซนที่ขาย', 'โซนที่จ่าย', 'จำนวนออเดอร์', 'ยอดรวม'], rows.map(function (r) { return [month, r.seller, r.payer, r.count, r.amount]; }));
+  }
+
+  function table(headers, body) {
+    return '<div class="scroll"><table><thead><tr>' + headers.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + body + '</tbody></table></div>';
+  }
+  function photoLinks(photos) {
+    var out = [];
+    [['kitchen', 'รูปครัว'], ['handover', 'รูปส่งมอบ'], ['bill', 'รูปบิล']].forEach(function (k) {
+      (photos[k[0]] || []).forEach(function (u, i) {
+        var url = safeUrl(u);
+        if (url) out.push('<a href="' + esc(url) + '" target="_blank" rel="noopener">' + k[1] + (i ? ' ' + (i + 1) : '') + '</a>');
+      });
+    });
+    return out.join(' · ');
+  }
+  function ordersTable(rows, openId, timelines) {
+    var body = rows.map(function (o) {
+      var line = '<tr class="row" data-order="' + esc(o.id) + '"><td class="t">' + esc(o.id.replace(/^ORD_\d{4}/, '')) + '</td><td class="t">' + esc(hm(o.orderedAt)) + '</td>' +
+        '<td>' + esc(o.shop) + (o.buyer ? ' → ' + esc(o.buyer) : '') + '</td><td>' + esc([o.place, o.guest].filter(Boolean).join(' · ')) + '</td><td>' + esc(o.items) + '</td>' +
+        '<td class="n">' + esc(baht(o.amount)) + '</td><td>' + esc(o.status) + '</td></tr>';
+      if (o.id !== openId) return line;
+      var steps = timelines[o.id];
+      var times = [['สั่ง', o.orderedAt, ''], ['รับบิล', o.billAt, o.billBy], ['อาหารพร้อม', o.readyAt, o.readyBy], ['ส่งมอบ', o.deliveredAt, o.deliveredBy]]
+        .map(function (t) { return t[1] ? t[0] + ' ' + hm(t[1]) + (t[2] ? ' (' + t[2] + ')' : '') : ''; }).filter(Boolean).join(' → ');
+      return line + '<tr class="detail"><td colspan="7"><div class="note">' + esc(times) + '</div>' +
+        (steps ? steps.map(function (s) { return '<div class="step"><span class="at">' + esc(hm(s.at)) + '</span><b>' + esc(s.action) + '</b><span>' + esc([s.who, s.detail].filter(Boolean).join(' — ')) + '</span></div>'; }).join('') : '<div class="note">กำลังโหลดประวัติ…</div>') +
+        '<div style="margin-top:8px">' + photoLinks(o.photos) + '</div></td></tr>';
+    }).join('');
+    return table(['เลข', 'สั่ง', 'ร้าน', 'ส่งที่ / แขก', 'รายการ', 'บาท', 'สถานะ'], body);
+  }
+  // ==== pure:end
+
+  var state = stateOf(location.search);
+  var me = null;
+  var data = {};       // what each tab last got
+  var openOrder = '';
+  var timelines = {};
+  var editing = '';    // staff key being edited
+  var asking = '';     // switch waiting for a second tap
+  var message = null;  // { text, bad }
+
+  function creds() {
+    var it = '', at = '';
+    try { it = liff.getIDToken() || ''; } catch (e) { it = ''; }
+    try { at = liff.getAccessToken() || ''; } catch (e) { at = ''; }
+    try { var d = liff.getDecodedIDToken(); if (it && at && d && d.exp * 1000 < Date.now() + 60000) it = ''; } catch (e) { /* the server falls back */ }
+    return { idToken: it, accessToken: at };
+  }
+  function callApi(fn, payload) {
+    var body = JSON.stringify({ liffCall: true, fn: fn, payload: Object.assign({}, payload || {}, creds()) });
+    return fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body })
+      .then(function (r) { return r.json(); })
+      .then(function (a) { if (!a || a.ok === false) throw new Error((a && (a.error || a.reason)) || 'ไม่สำเร็จ'); return a; });
+  }
+
+  function $(id) { return document.getElementById(id); }
+  function say(text, bad) { message = text ? { text: text, bad: bad } : null; render(); }
+  function keep() { try { history.replaceState(null, '', queryOf(state)); } catch (e) { /* not essential */ } }
+
+  var CALLS = {
+    orders: function () { return callApi('dataOrdersViaLiff', { from: state.from, to: state.to, shop: state.shop, status: state.status }); },
+    fines: function () { return callApi('dataFinesViaLiff', { from: state.from, to: state.to, person: state.person }); },
+    recon: function () { return callApi('dataReconViaLiff', { month: state.month }); },
+    staff: function () { return callApi('adminStaffViaLiff'); },
+    settings: function () { return callApi('adminStaffViaLiff'); },
+  };
+  var loading = 0;
+  function load() {
+    var tab = state.tab;
+    var mine = ++loading;
+    data[tab] = null;
+    message = null;
+    render();
+    CALLS[tab]().then(function (a) {
+      if (mine !== loading) return;
+      data[tab] = a;
+      if (a.from) { state.from = a.from; state.to = a.to; }
+      if (a.month) state.month = a.month;
+      keep();
+      render();
+    }).catch(function (e) { if (mine === loading) say(e.message, true); });
+  }
+
+  function option(value, label, chosen) { return '<option value="' + esc(value) + '"' + (value === chosen ? ' selected' : '') + '>' + esc(label) + '</option>'; }
+  function dates() {
+    return '<label>จากรอบขาย<input type="date" id="fFrom" value="' + esc(state.from) + '"></label><label>ถึง<input type="date" id="fTo" value="' + esc(state.to) + '"></label>';
+  }
+  function cut(flag) { return flag ? ' <span class="warn">— มีมากกว่านี้ แสดง 1,000 รายการแรก ให้เลือกช่วงให้สั้นลง</span>' : ''; }
+  function fileButton(kind, label, incomplete) {
+    if (incomplete) return '<span class="warn">เลือกช่วงให้สั้นลงก่อนดาวน์โหลด ไฟล์จะได้ครบ</span>';
+    var inLine = false;
+    try { inLine = liff.isInClient(); } catch (e) { inLine = false; }
+    return inLine ? '<button class="btn quiet" data-external="1">เปิดในเบราว์เซอร์เพื่อดาวน์โหลด</button>'
+      : '<button class="btn quiet" data-csv="' + kind + '">' + esc(label) + '</button>';
+  }
+
+  var VIEWS = {
+    orders: function (d) {
+      var shops = (d && d.shops) || (state.shop ? [state.shop] : []);
+      var statuses = (d && d.statuses) || (state.status ? [state.status] : []);
+      var bar = '<div class="bar">' + dates() +
+        '<label>ร้านที่ขาย<select id="fShop">' + option('', 'ทุกร้าน', state.shop) + shops.map(function (s) { return option(s, s, state.shop); }).join('') + '</select></label>' +
+        '<label>สถานะ<select id="fStatus">' + option('', 'ทุกสถานะ', state.status) + statuses.map(function (s) { return option(s, s, state.status); }).join('') + '</select></label>' +
+        '<button class="btn" data-go="1">ดู</button></div>';
+      if (!d) return bar;
+      return bar + '<div class="note">' + d.rows.length + ' ออเดอร์ · ส่งมอบแล้ว ' + baht(deliveredSum(d.rows)) + ' บาท' + cut(d.truncated) + '</div>' +
+        (d.rows.length ? '<div class="bar">' + fileButton('orders', 'ดาวน์โหลด CSV', d.truncated) + '</div>' + ordersTable(d.rows, openOrder, timelines) : '<div class="note">ไม่มีออเดอร์ในช่วงนี้</div>');
+    },
+    fines: function (d) {
+      var bar = '<div class="bar">' + dates() + '<label>ชื่อพนักงาน<input id="fPerson" value="' + esc(state.person) + '" placeholder="ทุกคน"></label><button class="btn" data-go="1">ดู</button></div>';
+      if (!d) return bar;
+      var sums = fineSums(d.fines);
+      return bar + '<h2>บันทึกค่าปรับ</h2><div class="note">' + d.fines.length + ' รายการ · หักจริง (ยืนยันแล้ว) ' + baht(sums.payable) + ' บาท · ยังไม่ยืนยัน ' + baht(sums.open) + ' บาท' + cut(d.truncatedFines) + '</div>' +
+        (d.fines.length ? '<div class="bar">' + fileButton('fines', 'ดาวน์โหลด CSV', d.truncatedFines) + '</div>' + table(['รอบขาย', 'ออเดอร์', 'ขั้น', 'สาย', 'บาท', 'ผู้ถูกหัก', 'สถานะอุทธรณ์'], d.fines.map(function (f) {
+          return '<tr><td class="t">' + esc(f.day) + '</td><td class="t">' + esc(f.orderId.replace(/^ORD_\d{4}/, '')) + '</td><td>' + esc(f.leg) + '</td><td class="n">' + esc(f.lateMin) + ' นาที</td><td class="n">' + esc(baht(f.baht)) + '</td><td>' + esc(f.person) + '</td><td>' + esc(f.status) + '</td></tr>';
+        }).join('')) : '<div class="note">ไม่มีค่าปรับในช่วงนี้</div>') +
+        '<h2>ที่ส่งให้ HR แล้ว</h2>' + cut(d.truncatedDeductions) + (d.deductions.length ? '<div class="bar">' + fileButton('deductions', 'ดาวน์โหลด CSV', d.truncatedDeductions) + '</div>' + table(['ส่งเมื่อ', 'ออเดอร์', 'ขั้น', 'ชื่อ', 'ประเภท', 'บาท'], d.deductions.map(function (x) {
+          return '<tr><td class="t">' + esc(x.sentAt.slice(0, 16)) + '</td><td class="t">' + esc(x.orderId.replace(/^ORD_\d{4}/, '')) + '</td><td>' + esc(x.step) + '</td><td>' + esc(x.name) + '</td><td>' + esc(x.type) + '</td><td class="n">' + esc(baht(x.baht)) + '</td></tr>';
+        }).join('')) : '<div class="note">ยังไม่มี</div>');
+    },
+    recon: function (d) {
+      var bar = '<div class="bar"><label>เดือน<input type="month" id="fMonth" value="' + esc(state.month) + '"></label><button class="btn" data-go="1">ดู</button></div>';
+      if (!d) return bar;
+      var line = function (a, b, r) { return '<tr><td>' + esc(a) + '</td><td>' + esc(b) + '</td><td class="n">' + esc(r.count) + '</td><td class="n">' + esc(baht(r.amount)) + '</td></tr>'; };
+      return bar + '<h2>ร้านต่อร้าน</h2><div class="note">รวม ' + baht(d.total) + ' บาท</div>' +
+        (d.rows.length ? '<div class="bar">' + fileButton('recon', 'ดาวน์โหลด CSV') + '</div>' + table(['ร้านที่ขาย', 'ร้านที่ซื้อ', 'ออเดอร์', 'บาท'], d.rows.map(function (r) { return line(r.seller, r.buyer || '—', r); }).join('')) : '<div class="note">ไม่มียอดในเดือนนี้</div>') +
+        '<h2>ข้ามโซน</h2>' + (d.zones.length ? '<div class="bar">' + fileButton('zones', 'ดาวน์โหลด CSV') + '</div>' + table(['โซนที่ขาย', 'โซนที่จ่าย', 'ออเดอร์', 'บาท'], d.zones.map(function (r) { return line(r.seller, r.payer, r); }).join('')) : '<div class="note">ไม่มี</div>');
+    },
+    staff: function (d) {
+      if (!d) return '';
+      var intro = '<div class="note">คนจะขึ้นที่นี่หลังพิมพ์ "ลงทะเบียน" กับบอทใน LINE แล้วเท่านั้น</div>';
+      return intro + d.people.map(function (p) {
+        var head = '<div class="person" data-person="' + esc(p.key) + '"><div><b>' + esc(p.name) + '</b>' + (p.self ? ' (คุณ)' : '') + '<div class="who">' +
+          esc(p.roles.map(function (r) { return ROLE_NAMES[r] || r; }).join(', ') + (p.venues.length ? ' · ' + p.venues.join(', ') : '') + (p.shift ? ' · กะ' + p.shift : '')) +
+          (p.active ? '' : ' · ปิดบัญชี') + '</div></div><span>' + (editing === p.key ? '▲' : '✎') + '</span></div>';
+        if (editing !== p.key) return '<div class="card' + (p.active ? '' : ' off') + '">' + head + '</div>';
+        var checks = function (name, choices, chosen, label) {
+          return '<div class="checks">' + choices.map(function (c) {
+            return '<label><input type="checkbox" data-' + name + '="' + esc(c) + '"' + (chosen.indexOf(c) >= 0 ? ' checked' : '') + '>' + esc(label(c)) + '</label>';
+          }).join('') + '</div>';
+        };
+        var shifts = ['', 'เช้า', 'ดึก'];
+        if (shifts.indexOf(p.shift) < 0) shifts.push(p.shift);
+        return '<div class="card">' + head + '<div class="note">ตำแหน่ง</div>' + checks('role', withCurrent(d.roleChoices, p.roles), p.roles, function (r) { return ROLE_NAMES[r] || r; }) +
+          '<div class="note">ร้าน / โซน</div>' + checks('venue', withCurrent(d.venueChoices, p.venues), p.venues, function (v) { return v; }) +
+          '<div class="bar"><label>กะ<select id="eShift">' + shifts.map(function (s) { return option(s, s ? 'กะ' + s : 'ทุกกะ', p.shift); }).join('') + '</select></label>' +
+          '<label>บัญชี<select id="eActive">' + option('1', 'ใช้งาน', p.active ? '1' : '0') + option('0', 'ปิด', p.active ? '1' : '0') + '</select></label>' +
+          '<button class="btn" data-save="' + esc(p.key) + '">บันทึก</button></div></div>';
+      }).join('');
+    },
+    settings: function (d) {
+      if (!d) return '';
+      var row = function (name, label) {
+        var on = d.switches[name];
+        return '<div class="card"><div class="person"><div><b>' + esc(label) + '</b><div class="who">ตอนนี้: <span class="' + (on ? 'good' : 'warn') + '">' + (on ? 'เปิด (หักเงินจริง)' : 'ปิด (บันทึกอย่างเดียว)') + '</span></div></div>' +
+          (asking === name ? '<div><button class="btn danger" data-confirm="' + name + '">ยืนยัน' + (on ? 'ปิด' : 'เปิด') + '</button> <button class="btn quiet" data-ask="">ยกเลิก</button></div>'
+            : '<button class="btn quiet" data-ask="' + name + '">' + (on ? 'ปิด' : 'เปิด') + '</button>') + '</div></div>';
+      };
+      return row('cashier', 'ค่าปรับขาแคชเชียร์') + row('delivery', 'ค่าปรับขาส่งมอบ') +
+        '<div class="card"><b>แก้เมนู ร้าน หัวหน้าครัว หรือตัวเลข SLA</b><div class="note">แก้ใน Supabase แล้วกดปุ่มนี้ให้ใช้ค่าใหม่ทันที (ถ้าไม่กด ระบบใช้ค่าใหม่เองภายใน 5 นาที)</div><button class="btn quiet" data-apply="1">ใช้ค่าใหม่ตอนนี้</button></div>';
+    },
+  };
+
+  function render() {
+    if (!me) return;
+    var tabs = TABS.filter(function (t) { return me.admin || (t !== 'staff' && t !== 'settings'); });
+    $('tabs').innerHTML = tabs.map(function (t) { return '<button data-tab="' + t + '"' + (state.tab === t ? ' class="on"' : '') + '>' + TAB_NAMES[t] + '</button>'; }).join('');
+    var d = data[state.tab];
+    $('main').innerHTML = (message ? '<div class="' + (message.bad ? 'err' : 'note good') + '">' + esc(message.text) + '</div>' : '') +
+      VIEWS[state.tab](d) + (!d && !message ? '<div class="note">กำลังโหลด…</div>' : '');
+  }
+
+  function download(name, text) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  function fileOf(kind) {
+    var d = data[state.tab];
+    if (!d) return;
+    var range = state.from + '_' + state.to;
+    if (kind === 'orders') download('orders_' + range + '.csv', ordersCsv(d.rows));
+    if (kind === 'fines') download('fines_' + range + '.csv', finesCsv(d.fines));
+    if (kind === 'deductions') download('hr_' + range + '.csv', deductionsCsv(d.deductions));
+    if (kind === 'recon') download('recon_' + d.month + '.csv', reconCsv(d.month, d.rows));
+    if (kind === 'zones') download('zones_' + d.month + '.csv', zonesCsv(d.month, d.zones));
+  }
+
+  function readFilters() {
+    ['From', 'To', 'Shop', 'Status', 'Month', 'Person'].forEach(function (name) {
+      var el = $('f' + name);
+      if (el) state[name.toLowerCase()] = el.value;
+    });
+  }
+  function savePerson(key) {
+    var picked = function (name) {
+      return Array.prototype.slice.call(document.querySelectorAll('input[data-' + name + ']:checked')).map(function (i) { return i.getAttribute('data-' + name); });
+    };
+    var shown = data.staff.people.filter(function (p) { return p.key === key; })[0];
+    var payload = { key: key, was: { roles: shown.roles, venues: shown.venues, shift: shown.shift, active: shown.active },
+      roles: picked('role'), venues: picked('venue'), shift: $('eShift').value, active: $('eActive').value === '1' };
+    callApi('adminSaveStaffViaLiff', payload).then(function (a) {
+      data.staff.people = data.staff.people.map(function (p) { return p.key === key ? a.person : p; });
+      editing = '';
+      say('บันทึกแล้ว: ' + a.person.name);
+    }).catch(function (e) {
+      say(e.message, true);
+      // The person changed since the page was opened: show what is there now.
+      if (/เปลี่ยน/.test(e.message)) callApi('adminStaffViaLiff').then(function (a) { data.staff = a; render(); }).catch(function () {});
+    });
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest ? e.target : null;
+    if (!t) return;
+    var hit = function (attr) { var el = t.closest('[data-' + attr + ']'); return el ? el.getAttribute('data-' + attr) : null; };
+    var tab = hit('tab');
+    if (tab) { state.tab = tab; editing = ''; asking = ''; keep(); return load(); }
+    if (hit('go')) { readFilters(); openOrder = ''; keep(); return load(); }
+    if (hit('external')) { liff.openWindow({ url: location.href, external: true }); return; }
+    if (hit('csv')) return fileOf(hit('csv'));
+    if (t.closest('a')) return;
+    var order = hit('order');
+    if (order) {
+      openOrder = openOrder === order ? '' : order;
+      render();
+      if (openOrder && !timelines[order]) callApi('dataTimelineViaLiff', { orderId: order }).then(function (a) { timelines[order] = a.rows; render(); }).catch(function (err) { say(err.message, true); });
+      return;
+    }
+    var person = hit('person');
+    if (person) { editing = editing === person ? '' : person; message = null; return render(); }
+    if (hit('save')) return savePerson(hit('save'));
+    var ask = hit('ask');
+    if (ask !== null) { asking = ask; return render(); }
+    var confirmed = hit('confirm');
+    if (confirmed) {
+      var on = !data.settings.switches[confirmed];
+      asking = '';
+      return callApi('adminSwitchViaLiff', { name: confirmed, on: on }).then(function (a) { data.settings.switches = a.switches; say('บันทึกแล้ว'); }).catch(function (err) { say(err.message, true); });
+    }
+    if (hit('apply')) return callApi('adminApplyNowViaLiff').then(function () { say('ใช้ค่าใหม่แล้ว'); }).catch(function (err) { say(err.message, true); });
+  });
+
+  liff.init({ liffId: LIFF_ID }).then(function () {
+    if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
+    return callApi('dataWhoViaLiff').then(function (a) {
+      if (!a.data) { $('who').textContent = a.name || ''; $('main').innerHTML = '<div class="err">หน้านี้สำหรับผู้จัดการ HR และบัญชี</div>'; return; }
+      me = a;
+      $('who').textContent = a.name;
+      if (!a.admin && (state.tab === 'staff' || state.tab === 'settings')) state.tab = 'orders';
+      load();
+    });
+  }).catch(function (e) {
+    $('who').textContent = 'เชื่อมต่อไม่ได้';
+    $('main').innerHTML = '<div class="err">' + esc(e && e.message || e) + '</div>';
+  });
+</script>
+</body>
+</html>
