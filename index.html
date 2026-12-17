@@ -11,8 +11,9 @@
 <title>Davis Order</title>
 <!-- The API host is the one thing every screen waits on — get DNS/TLS out of
      the way while the HTML is still parsing. -->
-<link rel="preconnect" href="https://script.google.com" crossorigin>
-<link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
+<!-- v49: the API host is the Vercel app since v48; these used to point at script.google.com, so the first call of every
+     open paid for a fresh DNS + TLS handshake on the phone. -->
+<link rel="preconnect" href="https://project-nv0sp.vercel.app" crossorigin>
 <link rel="preconnect" href="https://static.line-scdn.net" crossorigin>
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
@@ -306,7 +307,7 @@
   // ---- fill these two in before publishing ----
   // Bump on every upload. Shown in the header, so "is the phone running the
   // new build?" is answered by looking at the screen instead of guessing.
-  var BUILD = 'v48';
+  var BUILD = 'v49';
   // 2026-09-14: moved to a LINE Login channel under the SAME provider as the
   // Davis Hub bot (Davis BKK BOT). The old app, 2011319750-tMh303eW, lived
   // under a different provider, so every id this page saw was a different id
